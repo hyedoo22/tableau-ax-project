@@ -1,236 +1,434 @@
-# Tableau + AI Chat POC
+# Marketing Insight Copilot
 
-Tableau 대시보드와 AI 채팅을 결합한 POC(Proof of Concept) 프로젝트입니다.
-
-사용자가 자연어로 질문하면 AI가 의도를 파악하고, Tableau 대시보드의 필터/뷰를 변경합니다.
-
-현재는 **Mock Mode**로 동작합니다 (실제 Tableau/LLM 연결 없음).
+A GEO (Generative Engine Optimization) analytics dashboard with an embedded Tableau
+view and a context-aware AI chat assistant. Built as an internal PoC for demonstrating
+AI-augmented analytics workflows.
 
 ---
 
-## 화면 구성
+## What it does
+
+Tracks how a brand appears across AI-powered search engines (ChatGPT, Perplexity,
+Gemini, Claude) and surfaces insights through three distinct layers:
+
+| Layer | Role | Component |
+|---|---|---|
+| **KPI Bar** | Summary — 5 headline metrics with anomaly alerts | Top of page |
+| **Dashboard** | Evidence — drill-down charts, filter controls | Center/left |
+| **AI Chat** | Interpretation — grounded answers, recommendations | Right panel |
+
+The AI assistant answers only from real data — KPI snapshot, trend deltas,
+platform comparison, and detected anomalies — never from generic LLM knowledge.
+
+---
+
+## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│               Tableau + AI Chat POC  [MVP · Mock]        │
-├──────────────────────────────┬──────────────────────────┤
-│                              │                          │
-│   Tableau Dashboard          │   AI Chat Panel          │
-│   (Embedding API 예정)        │   - 질문 입력창           │
-│                              │   - AI 응답 표시           │
-│   [Active Filter 표시]        │   - Intent 메타데이터     │
-│                              │                          │
-└──────────────────────────────┴──────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│  Browser  (Next.js 14 · TypeScript · Tailwind CSS)              │
+│                                                                 │
+│  ┌───────────────────────────────────────────────────────────┐  │
+│  │  KPI Bar — 5 cards (anomaly dot · trend arrow · delta)    │  │
+│  ├───────────────────────────────┬───────────────────────────┤  │
+│  │                               │                           │  │
+│  │  Tableau Embed (left 2/3)     │  AI Chat Panel (right 1/3)│  │
+│  │                               │                           │  │
+│  │  • MockDashboard (no URL)     │  • Context strip          │  │
+│  │    HBar + Sparkline charts    │  • KPI-specific chips     │  │
+│  │    Platform / Topic filters   │  • Grounded answers       │  │
+│  │                               │  • Follow-up suggestions  │  │
+│  │  • <tableau-viz> (URL set)    │                           │  │
+│  │    Embedding API v3 events    │                           │  │
+│  │    firstinteractive           │                           │  │
+│  │    filterchanged              │                           │  │
+│  │    markselectionchanged       │                           │  │
+│  └───────────────────────────────┴───────────────────────────┘  │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │  REST / JSON  (CORS)
+┌──────────────────────────▼──────────────────────────────────────┐
+│  FastAPI Backend  (port 8000)                                   │
+│                                                                 │
+│  GET  /api/kpis              ← 5 KPI cards + anomaly flags      │
+│  GET  /api/dashboard-context ← Tableau URL + filter state       │
+│  POST /api/chat/context      ← assemble AiContext from DB       │
+│  POST /api/chat              ← grounded AI answer               │
+│                                                                 │
+│  ┌──────────────┐  ┌─────────────────────┐  ┌───────────────┐  │
+│  │  kpi_service │  │  context_assembler  │  │  llm_service  │  │
+│  │              │  │  • KPI snapshot     │  │  + prompt_    │  │
+│  │  5 KPI cards │  │  • trend deltas     │  │    builder    │  │
+│  │  + formatting│  │  • platform compare │  │               │  │
+│  │  + anomalies │  │  • KPI narratives   │  │  mock / GPT-4o│  │
+│  └──────┬───────┘  │  • evidence level   │  │  / Claude     │  │
+│         └──────────┴──────────┬──────────┴──┘               │  │
+│                               │                              │  │
+│  ┌────────────────────────────▼─────────────────────────┐   │  │
+│  │  SQLite  data/geo_copilot.db                         │   │  │
+│  │  • geo_observations   (one row per AI engine query)  │   │  │
+│  │  • geo_kpi_summary    (aggregated per platform)      │   │  │
+│  └──────────────────────────────────────────────────────┘   │  │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │  Python (run once, or on new data)
+┌──────────────────────────▼──────────────────────────────────────┐
+│  Data Pipeline                                                  │
+│                                                                 │
+│  data/seed/geo_observations.csv                                 │
+│      ↓ ingest.py   — CSV/JSON → geo_observations                │
+│      ↓ normalize.py — fix casing, clamp values, flag gaps       │
+│      ↓ aggregate.py — compute 5 KPIs + anomalies per platform   │
+│      → geo_kpi_summary (5 platforms × 1 row each)              │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### AI context flow
+
+Every chat question goes through a two-step grounding process:
+
+```
+1. POST /api/chat/context
+   { platform, selected_kpi, active_filters }
+        ↓
+   context_assembler.py
+   • fetches latest KPI summary for selected platform
+   • computes trend deltas vs. all-platform baseline
+   • builds per-platform comparison table
+   • generates per-KPI status + insight narrative
+   • embeds real values into recommended action text
+        ↓
+   AiContext {
+     kpi_snapshot, kpi_narratives, trend_deltas,
+     platform_comparison, anomalies,
+     recommended_actions, evidence_level
+   }
+
+2. POST /api/chat  { question, context: AiContext }
+        ↓
+   llm_service.py
+   • mock mode:  keyword-routed templates using AiContext values
+   • openai:     GPT-4o with system prompt from prompt_builder.py
+   • anthropic:  Claude with same prompt
+        ↓
+   { answer, grounded_on, suggested_follow_ups }
 ```
 
 ---
 
-## 프로젝트 구조
+## File tree
 
 ```
-tableau-ax-project/
+Tableau AX Project/
+├── .env.example                     # Copy to .env for backend
+├── .gitignore
 ├── README.md
-├── backend/                         # FastAPI 백엔드
-│   ├── .env.example
+│
+├── data/
+│   └── seed/
+│       └── generate_seed.py         # Generates 80-row demo CSV
+│
+├── pipeline/                        # Standalone data pipeline
+│   ├── ingest.py                    # CSV/JSON → geo_observations
+│   ├── normalize.py                 # Data quality fixes
+│   ├── aggregate.py                 # KPI computation (_kpis() — pure function)
+│   └── run_pipeline.py              # Entry point: runs all 5 steps
+│
+├── backend/
 │   ├── requirements.txt
-│   └── app/
-│       ├── main.py                  # FastAPI 앱, CORS, 라우터 등록
-│       ├── models/
-│       │   └── chat.py              # Pydantic 요청/응답 모델
-│       └── routers/
-│           └── chat.py              # POST /api/chat, 의도 감지 로직
-└── frontend/                        # Next.js 프론트엔드
-    ├── .env.local.example
-    ├── package.json
+│   ├── conftest.py                  # pytest fixtures (in-memory DB)
+│   ├── app/
+│   │   ├── main.py                  # FastAPI app, CORS, router includes
+│   │   ├── db.py                    # SQLAlchemy engine + session
+│   │   ├── models/
+│   │   │   ├── orm.py               # GeoObservation, GeoKpiSummary tables
+│   │   │   └── schemas.py           # Pydantic request/response schemas
+│   │   ├── routers/
+│   │   │   ├── kpis.py              # GET /api/kpis
+│   │   │   ├── dashboard.py         # GET /api/dashboard-context
+│   │   │   └── chat.py              # POST /api/chat/context, POST /api/chat
+│   │   └── services/
+│   │       ├── kpi_service.py       # KPI card formatting + anomaly labels
+│   │       ├── context_assembler.py # AiContext assembly (deltas, narratives)
+│   │       ├── prompt_builder.py    # LLM system prompt + context block
+│   │       └── llm_service.py       # mock / OpenAI / Anthropic dispatch
+│   └── tests/
+│       ├── test_kpis.py             # KPI API + dashboard-context tests
+│       ├── test_chat.py             # Chat endpoint smoke tests
+│       ├── test_aggregation.py      # 36 pure unit tests for _kpis()
+│       └── test_context_orchestration.py  # 64 tests: assembler, prompt, mock LLM, API
+│
+└── frontend/
+    ├── .env.local.example           # Copy to .env.local for frontend
+    ├── next.config.mjs
     ├── tailwind.config.ts
+    ├── package.json
     └── src/
         ├── app/
         │   ├── layout.tsx
-        │   ├── page.tsx             # 메인 레이아웃 (좌우 패널)
+        │   ├── page.tsx             # Root layout: state wiring for all 3 panels
         │   └── globals.css
         ├── components/
-        │   ├── Header.tsx           # 상단 헤더
-        │   ├── TableauPanel.tsx     # 좌측 대시보드 영역
-        │   └── ChatPanel.tsx        # 우측 AI 채팅 패널
-        └── lib/
-            └── api.ts               # 백엔드 API 클라이언트
+        │   ├── kpi/
+        │   │   ├── KpiCard.tsx      # Single KPI card (anomaly dot, trend arrow)
+        │   │   └── KpiBar.tsx       # 5-card row with anomaly badge
+        │   ├── tableau/
+        │   │   ├── TableauEmbed.tsx # Embedding API v3 wrapper + event hooks
+        │   │   └── MockDashboard.tsx # Interactive mock (HBar, Sparkline charts)
+        │   └── chat/
+        │       ├── ChatPanel.tsx    # Full chat UI (context strip, chips, input)
+        │       ├── ChatMessage.tsx  # Single message bubble with grounding tags
+        │       └── SuggestedChips.tsx # Clickable prompt chips
+        ├── hooks/
+        │   ├── useKpis.ts           # Fetches KPI data, auto-refreshes 60s
+        │   └── useTableauContext.ts # Manages Tableau viz state (filters, marks)
+        ├── lib/
+        │   └── api.ts               # Typed fetch client for all endpoints
+        └── types/
+            └── index.ts             # Shared TypeScript types (mirrors schemas.py)
 ```
 
 ---
 
-## 사전 요구사항
+## Quick start
 
-| 도구 | 버전 |
-|------|------|
-| Node.js | 18 이상 |
-| Python | 3.10 이상 |
-| npm | 9 이상 |
+### Prerequisites
 
----
+| Tool | Version | Install |
+|---|---|---|
+| Python | 3.10+ | python.org |
+| Node.js | 18+ | nodejs.org |
+| Git | any | git-scm.com |
 
-## 실행 방법
-
-### 1. 백엔드 (FastAPI)
+### 1. Clone and configure
 
 ```bash
-# 1) backend 폴더로 이동
-cd backend
+git clone <your-repo-url>
+cd "Tableau AX Project"
 
-# 2) 가상환경 생성 및 활성화
-python -m venv venv
-
-# Windows
-venv\Scripts\activate
-
-# macOS / Linux
-source venv/bin/activate
-
-# 3) 패키지 설치
-pip install -r requirements.txt
-
-# 4) 환경변수 파일 설정
+# Backend env
 cp .env.example .env
-# .env 파일을 편집해 필요한 값을 채워주세요 (기본값으로도 실행 가능)
 
-# 5) 서버 실행
+# Frontend env
+cp frontend/.env.local.example frontend/.env.local
+```
+
+### 2. Install Python dependencies
+
+```bash
+cd backend
+pip install -r requirements.txt
+cd ..
+```
+
+### 3. Run the data pipeline
+
+```bash
+# From project root
+python -m pipeline.run_pipeline
+```
+
+Expected output:
+```
+====================================================
+  Marketing Insight Copilot — GEO Pipeline
+====================================================
+[1/5] Creating database tables...      Done.
+[2/5] Checking seed data...            Generating seed data...
+[3/5] Ingesting CSV...                 Inserted 80 rows.
+[4/5] Normalizing...                   Checked 80, fixed N rows.
+[5/5] Aggregating KPIs...              Written 5 summary rows.
+====================================================
+  Pipeline complete. DB ready at data/geo_copilot.db
+====================================================
+```
+
+### 4. Start the backend
+
+```bash
+cd backend
 uvicorn app.main:app --reload --port 8000
 ```
 
-백엔드 실행 확인:
-- 헬스 체크: http://localhost:8000/health
-- API 문서 (Swagger): http://localhost:8000/docs
-- API 문서 (ReDoc): http://localhost:8000/redoc
+Verify: `http://localhost:8000/health` → `{"status":"ok","version":"0.1.0"}`
+API docs: `http://localhost:8000/docs`
 
----
-
-### 2. 프론트엔드 (Next.js)
-
-새 터미널을 열고:
+### 5. Start the frontend
 
 ```bash
-# 1) frontend 폴더로 이동
 cd frontend
-
-# 2) 패키지 설치
-npm install
-
-# 3) 환경변수 파일 설정
-cp .env.local.example .env.local
-# NEXT_PUBLIC_API_URL=http://localhost:8000 (기본값)
-
-# 4) 개발 서버 실행
+npm install      # first time only
 npm run dev
 ```
 
-프론트엔드 접속: http://localhost:3000
+### 6. Open the app
+
+`http://localhost:3000`
 
 ---
 
-## API 명세
+## Demo walkthrough
 
-### GET /health
-서버 상태 확인
+### Step 1 — Land on the dashboard
 
-**응답:**
-```json
-{ "status": "ok", "version": "0.1.0" }
+The app loads with the All Platforms view. The KPI bar shows 5 cards:
+- **Brand Mention Rate** — how often the brand appears in AI responses
+- **Top Mention Rate** — how often it appears first
+- **Citation Share** — how often a brand URL is cited
+- **Accuracy Score** — how accurately the brand is described (N/A if unassessed)
+- **Competitive Gap** — brand minus competitor mention rate (green = leading)
+
+Cards with an amber dot have active anomalies detected by the pipeline.
+
+### Step 2 — Switch platform
+
+Use the **Platform** dropdown (top-right) to switch between ChatGPT, Perplexity,
+Gemini, and Claude. KPI values re-fetch and the anomaly indicators update.
+
+Try **Perplexity** — it has 3 active anomalies in the seed data (low brand mention
+rate, negative competitive gap, low top mention rate).
+
+### Step 3 — Select a KPI card
+
+Click any KPI card to focus it. The card highlights and the AI chat panel updates:
+- The **context strip** shows which KPI and platform are in scope
+- The **suggestion chips** switch to questions relevant to that KPI
+  (e.g. clicking "Competitive Gap" shows "Who is outpacing us?")
+- All subsequent AI answers are grounded in that KPI's data
+
+Click again to deselect.
+
+### Step 4 — Use the mock dashboard
+
+The center panel shows the **MockDashboard** (active when no Tableau URL is set).
+- Use the **Platform** or **Topic** dropdowns in the filter bar
+- Click any horizontal bar in the charts to filter to that item
+- Applied filters appear as blue pills and flow into the AI chat context strip
+
+### Step 5 — Ask the AI assistant
+
+Type a question or click a chip. The AI:
+1. Calls `POST /api/chat/context` to assemble a fresh grounded context
+2. Sends context + question to `POST /api/chat`
+3. Returns an answer that cites exact metric values from the DB
+
+Good questions to try:
+- *"Give me a GEO performance summary"*
+- *"Are there any anomalies or alerts?"* (try with Perplexity selected)
+- *"How does our competitive gap compare across platforms?"*
+- *"What actions should I take to improve brand mentions?"*
+- *"What is the accuracy score?"* (shows N/A handling for Perplexity)
+
+Each AI response shows **grounding tags** (small grey chips below the answer)
+listing which KPI fields were cited. Follow-up chips change based on context.
+
+### Step 6 — Wire a real Tableau dashboard
+
+When you have access to a Tableau server:
+
+1. Add to `frontend/.env.local`:
+   ```
+   NEXT_PUBLIC_TABLEAU_VIEW_URL=https://your-server.com/views/WorkbookName/ViewName
+   ```
+
+2. Add the Embedding API v3 script to `frontend/src/app/layout.tsx`:
+   ```html
+   <script type="module"
+     src="https://your-server.com/javascripts/api/tableau.embedding.3.latest.min.js"
+   />
+   ```
+
+3. Restart the frontend. The MockDashboard is replaced by the live `<tableau-viz>` embed.
+   Filter changes and mark selections inside Tableau automatically update the AI chat context.
+
+### Step 7 — Switch to a real LLM
+
+Edit `.env`:
 ```
+LLM_MODE=openai
+OPENAI_API_KEY=sk-...
+```
+
+Restart the backend. All chat answers now go through GPT-4o using the structured
+system prompt from `backend/app/services/prompt_builder.py`.
+
+Use `LLM_MODE=anthropic` + `ANTHROPIC_API_KEY` for Claude instead.
 
 ---
 
-### POST /api/chat
-자연어 질문을 받아 의도와 필터 명령을 반환
+## Running tests
 
-**요청 Body:**
-```json
-{
-  "question": "서부 지역 매출을 보여줘",
-  "session_id": "optional-session-id"
-}
+```bash
+cd backend
+python -m pytest -v
 ```
 
-**응답:**
-```json
-{
-  "intent": "filter_by_region",
-  "filter_instruction": {
-    "field": "Region",
-    "value": "West",
-    "action": "filter"
-  },
-  "answer": "서부 지역(West)으로 필터링했습니다.",
-  "session_id": "mock-session-001"
-}
-```
+| Test file | Coverage |
+|---|---|
+| `test_aggregation.py` | 36 pure unit tests for `_kpis()` — all 5 KPI formulas, anomaly detection, edge cases |
+| `test_kpis.py` | KPI API response shape, platform filtering, anomaly flags, formatted values |
+| `test_chat.py` | Chat endpoint smoke tests, context assembly, prebuilt context |
+| `test_context_orchestration.py` | 64 tests: assembler (deltas, narratives, comparisons), prompt builder, mock LLM, API endpoints |
 
-**지원하는 키워드 (Mock Mode):**
-
-| 질문 예시 | Intent | Filter |
-|----------|--------|--------|
-| "서부 지역 보여줘" | filter_by_region | Region = West |
-| "동부 데이터" | filter_by_region | Region = East |
-| "기술 카테고리" | filter_by_category | Category = Technology |
-| "시간별 추세" | show_trend | View = TimeSeries |
-| "전체 매출" | show_summary | (없음) |
-| "초기화" | reset_filters | All = * |
+Total: **125 tests, 0 failures**.
 
 ---
 
-## 다음 단계 (Next Steps)
+## Configuration reference
 
-### Phase 2: Tableau Embedding API 연동
+### Backend `.env`
 
-1. `frontend/src/components/TableauPanel.tsx` 수정
-2. Tableau Embedding API v3 스크립트 로드 (`next.config.ts`에 script 추가)
-3. `<tableau-viz>` 커스텀 엘리먼트로 placeholder 교체
-4. `filterInstruction` prop을 받아 `viz.getWorkbook().activeSheet.applyFilterAsync()` 호출
-5. `.env.local`에 `NEXT_PUBLIC_TABLEAU_VIEW_URL` 설정
+| Variable | Default | Description |
+|---|---|---|
+| `DATABASE_URL` | `sqlite:///./data/geo_copilot.db` | SQLAlchemy connection string |
+| `ALLOWED_ORIGINS` | `http://localhost:3000` | CORS allowed origins (comma-separated) |
+| `LLM_MODE` | `mock` | `mock` \| `openai` \| `anthropic` |
+| `OPENAI_API_KEY` | — | Required when `LLM_MODE=openai` |
+| `OPENAI_MODEL` | `gpt-4o` | Override model |
+| `ANTHROPIC_API_KEY` | — | Required when `LLM_MODE=anthropic` |
+| `ANTHROPIC_MODEL` | `claude-sonnet-4-6` | Override model |
+| `TABLEAU_VIEW_URL` | — | Exposed at `GET /api/dashboard-context` |
 
-```tsx
-// TableauPanel.tsx - 연동 후 예시
-useEffect(() => {
-  if (!vizRef.current || !filterInstruction) return;
-  const sheet = vizRef.current.getWorkbook().getActiveSheet();
-  sheet.applyFilterAsync(
-    filterInstruction.field,
-    [String(filterInstruction.value)],
-    FilterUpdateType.Replace
-  );
-}, [filterInstruction]);
-```
+### Frontend `.env.local`
 
----
-
-### Phase 3: LLM API 연동
-
-1. `backend/app/routers/chat.py`의 `detect_mock_intent()` 함수를 LLM 호출로 교체
-2. OpenAI / Anthropic SDK 설치
-3. System prompt에 Tableau 필드 스키마 정의 (어떤 dimension/measure가 있는지)
-4. LLM 응답을 `FilterInstruction` 모델로 파싱 (function calling / structured output 활용)
-5. `.env`에 API 키 설정
-
-```python
-# routers/chat.py - LLM 연동 예시 (OpenAI)
-from openai import AsyncOpenAI
-
-client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-
-async def detect_intent_with_llm(question: str):
-    response = await client.chat.completions.create(
-        model="gpt-4o",
-        messages=[
-            {"role": "system", "content": TABLEAU_SCHEMA_PROMPT},
-            {"role": "user", "content": question},
-        ],
-        response_format={"type": "json_object"},
-    )
-    return parse_llm_response(response)
-```
+| Variable | Default | Description |
+|---|---|---|
+| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Backend base URL |
+| `NEXT_PUBLIC_TABLEAU_VIEW_URL` | — | Activates real Tableau embed |
 
 ---
 
-## 개발 참고
+## Known limitations
 
-- 백엔드 API 문서는 서버 실행 후 `/docs`에서 자동 생성됩니다.
-- 프론트엔드 `.env.local`이 없으면 `http://localhost:8000`을 기본값으로 사용합니다.
-- CORS는 `http://localhost:3000`만 허용합니다. 다른 포트 사용 시 `backend/.env`의 `ALLOWED_ORIGINS` 수정이 필요합니다.
+| Area | Limitation |
+|---|---|
+| **Data freshness** | Pipeline is batch-only — no streaming ingestion. Re-run manually when new data arrives. |
+| **Single period** | `geo_kpi_summary` stores one row per platform; no historical period comparison (trend arrows use static seed deltas). |
+| **Mock LLM** | Keyword routing covers ~10 question types. Unexpected phrasings fall back to a generic summary. |
+| **Auth** | Tableau Connected App JWT is stubbed — the `token` prop on `<tableau-viz>` is wired but the signing service is not implemented. |
+| **Database** | SQLite is single-writer. Replace with PostgreSQL before any multi-user deployment. |
+| **Accuracy Score** | Requires `accuracy_flag` to be set by a human or automated evaluator during ingestion. Seed data has values; real ingestion pipelines may not. |
+| **Platform list** | Hard-coded to 4 platforms. Adding a fifth requires updating `VALID_PLATFORMS` in `kpis.py` and `PLATFORMS` in `page.tsx`. |
+| **No auth on API** | Backend endpoints are open. Add JWT middleware or API key auth before any external deployment. |
+
+---
+
+## Recommended next improvements
+
+### Short-term (before wider demo)
+- **Historical trend rows**: store one summary row per (platform, week) so trend arrows reflect real week-over-week deltas instead of seed placeholders
+- **Ingestion adapter**: build a thin adapter for one real GEO data source (e.g. a structured prompt/response CSV exported from an internal evaluation tool)
+- **LLM go-live**: set `LLM_MODE=anthropic`, confirm prompt grounding holds with real Claude responses, adjust `_ROLE_BLOCK` wording if needed
+- **Tableau Connected App JWT**: implement the 3-minute token signing service so the embed works without server-side trust
+
+### Medium-term (production readiness)
+- **PostgreSQL**: swap `DATABASE_URL` — SQLAlchemy ORM works unchanged
+- **Scheduled pipeline**: add a cron or Airflow DAG to run `pipeline.run_pipeline` on a schedule
+- **API auth**: add FastAPI `HTTPBearer` dependency + verify tokens against an identity provider
+- **Multi-period schema**: add a `period_label` column to `geo_kpi_summary` and a date range picker to the frontend
+- **Topic/content-type drill-down**: surface `topic_category` and `content_type` breakdowns in the mock dashboard and wire them into AI context filters
+
+### Longer-term (platform evolution)
+- **Streaming chat**: switch to FastAPI `StreamingResponse` + `useEventSource` hook for real-time token streaming
+- **Conversation memory**: store `session_id` turns in a `chat_sessions` table so the AI can reference prior exchanges
+- **Anomaly alerting**: email/Slack webhook when pipeline detects new anomaly flags
+- **Competitive entity extraction**: NLP pass on `answer_summary` to auto-detect competitor names without manual flagging
+- **Tableau writeback**: use Tableau Extensions API to push AI-suggested filter changes back into the workbook

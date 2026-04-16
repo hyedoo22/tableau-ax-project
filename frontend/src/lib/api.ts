@@ -1,61 +1,61 @@
 /**
- * API client for the FastAPI backend.
- * All backend communication is centralized here so that
- * swapping the base URL or adding auth headers only needs to happen in one place.
+ * Backend API client.
+ * All fetch calls are centralized here — swap base URL or add auth headers once.
  */
 
-const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+import type {
+  KpisResponse,
+  DashboardContextResponse,
+  AiContext,
+  ChatRequest,
+  ChatResponse,
+} from "@/types";
 
-// ── Request / Response types (mirror backend Pydantic models) ──────────────
+export type ChatContextRequest = {
+  selected_kpi?:   string;
+  active_filters?: { field: string; value: string }[];
+  platform?:       string;
+};
 
-export interface ChatRequest {
-  question: string;
-  session_id?: string;
-}
+const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
-export interface FilterInstruction {
-  field: string;
-  value: string | number;
-  /** "filter" | "highlight" | "change_view" */
-  action: string;
-}
-
-export interface ChatResponse {
-  intent: string;
-  filter_instruction?: FilterInstruction;
-  answer: string;
-  session_id?: string;
-}
-
-// ── API calls ──────────────────────────────────────────────────────────────
-
-/**
- * Send a natural language question to the backend.
- * Returns intent, optional filter instruction, and a natural language answer.
- *
- * Future: this will also receive LLM-generated SQL or Tableau filter instructions.
- */
-export async function sendChatMessage(
-  request: ChatRequest
-): Promise<ChatResponse> {
-  const res = await fetch(`${API_BASE_URL}/api/chat`, {
-    method: "POST",
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(request),
+    ...init,
   });
-
   if (!res.ok) {
-    throw new Error(`Backend error: ${res.status} ${res.statusText}`);
+    const text = await res.text().catch(() => "");
+    throw new Error(`API ${res.status}: ${text || res.statusText}`);
   }
-
-  return res.json() as Promise<ChatResponse>;
+  return res.json() as Promise<T>;
 }
 
-/**
- * Health check — useful for verifying backend connectivity on startup.
- */
-export async function checkHealth(): Promise<{ status: string }> {
-  const res = await fetch(`${API_BASE_URL}/health`);
-  return res.json();
-}
+// ── Endpoints ─────────────────────────────────────────────────────────────
+
+export const api = {
+  health: () =>
+    request<{ status: string }>("/health"),
+
+  kpis: (platform = "all") =>
+    request<KpisResponse>(`/api/kpis?platform=${encodeURIComponent(platform)}`),
+
+  dashboardContext: (platform = "all", period = "last_90d") =>
+    request<DashboardContextResponse>(
+      `/api/dashboard-context?platform=${platform}&period=${period}`
+    ),
+
+  /** Assemble and return structured AI context from the backend. */
+  chatContext: (body: ChatContextRequest) =>
+    request<AiContext>("/api/chat/context", {
+      method: "POST",
+      body:   JSON.stringify(body),
+    }),
+
+  /** Send a question + optional context → get AI answer. */
+  chat: (body: ChatRequest) =>
+    request<ChatResponse>("/api/chat", {
+      method: "POST",
+      body:   JSON.stringify(body),
+    }),
+};

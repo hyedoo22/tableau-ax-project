@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pip install pytest -q)",
+      "Bash(python -m pytest tests/test_aggregation.py -q)",
+      "Bash(pip install:*)",
+      "Bash(python -m pytest tests/test_context_orchestration.py -v)",
+      "Bash(python -m pytest -q)",
+      "Bash(python -m pytest -v)",
+      "Bash(python data/seed/generate_seed.py --rows 80)",
+      "Bash(rm -f data/geo_copilot.db)",
+      "Bash(python -m pipeline.run_pipeline)",
+      "Bash(python -c ':*)"
+    ]
+  }
+}
