@@ -72,7 +72,7 @@ def step5_aggregate():
 
 if __name__ == "__main__":
     print("=" * 52)
-    print("  Marketing Insight Copilot — GEO Pipeline")
+    print("  Marketing Insight Copilot - GEO Pipeline")
     print("=" * 52)
     step1_create_tables()
     step2_seed()

@@ -95,5 +95,23 @@ class GeoKpiSummary(Base):
     # ── Supporting metrics (kept for Tableau) ──────────────────────────────
     avg_mention_order    = Column(Float, nullable=True)  # mean position; lower = better
 
+    # ── GEO Paper-based metrics (Aggarwal et al., KDD 2024) ────────────────
+    position_adjusted_score    = Column(Float, nullable=True)
+    # PAWC-inspired: avg of (1/log2(mention_order+1)) across brand mentions.
+    # Normalised to [0,1]; higher = brand appears earlier on average.
+
+    share_of_voice             = Column(Float, nullable=True)
+    # brand_n / (brand_n + competitor_n); null when both are 0.
+    # Direct equivalent of SoV formula used in industry GEO tooling.
+
+    sentiment_score            = Column(Float, nullable=True)
+    # Weighted sentiment among brand-mentioned rows:
+    # (positive×1.0 + neutral×0.5 + negative×0.0) / brand_n
+
+    subjective_impression_score = Column(Float, nullable=True)
+    # Composite of 7 paper sub-metrics mapped to available CSV signals.
+    # Mean of: relevance, influence, uniqueness, position, volume,
+    #          click_likelihood, diversity  → each normalised to [0,1].
+
     total_observations   = Column(Integer)
     anomaly_flags        = Column(Text, nullable=True)   # JSON list

@@ -22,6 +22,7 @@ from app.models.schemas import KpiCard, KpisResponse
 # Order here = display order in the UI.
 
 KPI_DEFS = [
+    # ── Original 5 KPIs ──────────────────────────────────────────────────
     {
         "id":          "brand_mention_rate",
         "label":       "Brand Mention Rate",
@@ -67,6 +68,48 @@ KPI_DEFS = [
             "Brand mention rate minus competitor mention rate. "
             "Positive = brand leads. Negative = competitors dominate. "
             "Formula: brand_mention_rate - competitor_mention_rate."
+        ),
+    },
+    # ── GEO Paper KPIs (Aggarwal et al., KDD 2024) ───────────────────────
+    {
+        "id":          "position_adjusted_score",
+        "label":       "Position-Adjusted Score",
+        "unit":        "%",
+        "description": (
+            "PAWC-inspired metric. Weights each brand mention by 1/log2(rank+1), "
+            "so earlier mentions score higher. Range 0–100%; 100% = always ranked #1. "
+            "Paper (KDD 2024): best GEO strategies improved PAWC by up to +41%."
+        ),
+    },
+    {
+        "id":          "share_of_voice",
+        "label":       "Share of Voice",
+        "unit":        "%",
+        "description": (
+            "Brand's share of all AI mentions vs. competitors combined. "
+            "Formula: brand_n / (brand_n + competitor_n). "
+            ">50% = brand leads the conversation in AI responses."
+        ),
+    },
+    {
+        "id":          "sentiment_score",
+        "label":       "Sentiment Score",
+        "unit":        "%",
+        "description": (
+            "Weighted sentiment among brand-mentioned responses. "
+            "positive=1.0, neutral=0.5, negative=0.0 — averaged across brand mentions. "
+            "Target ≥ 40% (0.4). Null if no brand mentions."
+        ),
+    },
+    {
+        "id":          "subjective_impression_score",
+        "label":       "Subjective Impression",
+        "unit":        "%",
+        "description": (
+            "Composite of 7 sub-metrics from GEO paper (KDD 2024): "
+            "relevance, influence, uniqueness, position quality, volume, "
+            "click likelihood, and diversity. Each normalised to [0,1]; mean taken. "
+            "Paper: best methods improved Subjective Impression by +28%."
         ),
     },
 ]
@@ -120,11 +163,17 @@ def get_kpi_cards(db: Session, platform: str = "all") -> KpisResponse:
 
     # Map ORM field names to values
     vals: dict[str, float | None] = {
-        "brand_mention_rate": summary.brand_mention_rate,
-        "top_mention_rate":   summary.top_mention_rate,
-        "citation_share":     summary.citation_share,
-        "accuracy_score":     summary.accuracy_score,
-        "competitive_gap":    summary.competitive_gap,
+        # Original KPIs
+        "brand_mention_rate":           summary.brand_mention_rate,
+        "top_mention_rate":             summary.top_mention_rate,
+        "citation_share":               summary.citation_share,
+        "accuracy_score":               summary.accuracy_score,
+        "competitive_gap":              summary.competitive_gap,
+        # GEO paper KPIs (Aggarwal et al., KDD 2024)
+        "position_adjusted_score":      summary.position_adjusted_score,
+        "share_of_voice":               summary.share_of_voice,
+        "sentiment_score":              summary.sentiment_score,
+        "subjective_impression_score":  summary.subjective_impression_score,
     }
     anomalies = json.loads(summary.anomaly_flags or "[]")
 
